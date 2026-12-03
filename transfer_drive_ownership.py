@@ -44,9 +44,11 @@ import logging
 import os
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
+
+import httplib2
 
 from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request as GoogleAuthRequest
@@ -101,7 +103,7 @@ class JsonlLogger:
         error_message: str = "",
     ) -> None:
         entry = {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
             "file_id": file_id,
             "name": name,
             "mime_type": mime_type,
@@ -144,7 +146,7 @@ class CsvLogger:
     def log(self, **kwargs: Any) -> None:
         row = {field: kwargs.get(field, "") for field in self.FIELDNAMES}
         if not row.get("timestamp"):
-            row["timestamp"] = datetime.now(timezone.utc).isoformat()
+            row["timestamp"] = datetime.now().astimezone().isoformat(timespec="seconds")
         self._writer.writerow(row)
         self._fp.flush()
 
@@ -225,7 +227,9 @@ def build_service_oauth(
         with open(token_file, "w") as token:
             token.write(creds.to_json())
 
-    service = discovery.build("drive", "v3", credentials=creds)
+    service = discovery.build(
+        "drive", "v3", credentials=creds, cache_discovery=False
+    )
     return service
 
 
@@ -233,53 +237,67 @@ def build_service_oauth(
 # Drive API 래퍼 (재시도 포함)
 # ---------------------------------------------------------------------------
 
+RATE_LIMIT_REASONS = {"rateLimitExceeded", "userRateLimitExceeded"}
+
+
+def _is_retryable_http_error(e: HttpError) -> bool:
+    """429/5xx 와 Drive 의 403 rate limit 오류를 재시도 대상으로 판정합니다."""
+    # httplib2.Response 는 dict 하위 클래스라 헤더가 비면 falsy 이므로 getattr 사용
+    status = getattr(e.resp, "status", None)
+    if status in (429, 500, 502, 503, 504):
+        return True
+    if status == 403:
+        try:
+            body = json.loads(e.content.decode("utf-8"))
+            reasons = {
+                err.get("reason") for err in body.get("error", {}).get("errors", [])
+            }
+            return bool(reasons & RATE_LIMIT_REASONS)
+        except Exception:
+            return False
+    return False
+
+
 def api_call_with_retry(
     func,
     *args,
-    max_retries: int = MAX_RETRIES,
+    max_retries: Optional[int] = None,
     logger: logging.Logger = None,
     **kwargs,
 ) -> Any:
     """
     Exponential backoff 를 적용하여 API 호출을 재시도합니다.
-    429 (rate limit), 500/502/503/504 (서버 오류) 시 재시도합니다.
+    429, 5xx, 403(rateLimitExceeded/userRateLimitExceeded) 와
+    네트워크 오류 시 재시도합니다.
 
     func 는 googleapiclient 의 HttpRequest 빌더(예: service.files().list)이며,
     이 함수 내부에서 .execute() 를 호출합니다.
+    max_retries 를 지정하지 않으면 호출 시점의 전역 MAX_RETRIES 를 사용합니다
+    (.env 로 덮어쓴 값이 반영되도록).
     """
-    last_error = None
-    for attempt in range(1, max_retries + 1):
+    retries = max_retries if max_retries is not None else MAX_RETRIES
+    for attempt in range(1, retries + 1):
         try:
             request = func(*args, **kwargs)
             return request.execute()
         except HttpError as e:
-            last_error = e
-            status = e.resp.status if e.resp else None
-            if status in (429, 500, 502, 503, 504):
-                wait = INITIAL_BACKOFF * (2 ** (attempt - 1))
-                if logger:
-                    logger.warning(
-                        f"API 오류 {status}, {wait:.1f}초 후 재시도 "
-                        f"({attempt}/{max_retries})"
-                    )
-                time.sleep(wait)
-                continue
-            # 재시도 불가능한 오류
-            raise
-        except Exception as e:
-            last_error = e
-            if attempt < max_retries:
-                wait = INITIAL_BACKOFF * (2 ** (attempt - 1))
-                if logger:
-                    logger.warning(
-                        f"예외 발생: {e}, {wait:.1f}초 후 재시도 "
-                        f"({attempt}/{max_retries})"
-                    )
-                time.sleep(wait)
-                continue
-            raise
+            if not _is_retryable_http_error(e) or attempt == retries:
+                raise
+            reason = f"API 오류 {getattr(e.resp, 'status', '?')}"
+        except (OSError, httplib2.HttpLib2Error) as e:
+            # 네트워크 계열 오류만 재시도 (프로그래밍 오류는 즉시 전파)
+            if attempt == retries:
+                raise
+            reason = f"네트워크 오류: {e}"
 
-    raise last_error  # type: ignore
+        wait = INITIAL_BACKOFF * (2 ** (attempt - 1))
+        if logger:
+            logger.warning(
+                f"{reason}, {wait:.1f}초 후 재시도 ({attempt}/{retries})"
+            )
+        time.sleep(wait)
+
+    raise RuntimeError("unreachable")
 
 
 # ---------------------------------------------------------------------------
@@ -302,7 +320,7 @@ def collect_owned_files(
     page_token: Optional[str] = None
     fields = (
         "nextPageToken,files("
-        "id,name,mimeType,owners(emailAddress),"
+        "id,name,mimeType,owners(emailAddress),ownedByMe,"
         "shared,driveId,parents,trashed"
         ")"
     )
@@ -331,8 +349,34 @@ def collect_owned_files(
         if not page_token:
             break
 
+    _attach_paths(files)
     logger.info(f"소유 파일 총 {len(files)}개 수집 완료")
     return files
+
+
+def _attach_paths(files: list[dict]) -> None:
+    """
+    수집된 폴더 정보로 각 항목의 경로(_path)를 계산합니다.
+    내가 소유하지 않은 상위 폴더는 이름을 알 수 없으므로 '…' 로 표시합니다.
+    """
+    by_id = {f["id"]: f for f in files}
+    cache: dict[str, str] = {}
+
+    def _path(item: dict, depth: int = 0) -> str:
+        if item["id"] in cache:
+            return cache[item["id"]]
+        parents = item.get("parents") or []
+        if not parents or depth > 50:
+            result = item.get("name", "")
+        elif parents[0] in by_id:
+            result = f"{_path(by_id[parents[0]], depth + 1)}/{item.get('name', '')}"
+        else:
+            result = f"…/{item.get('name', '')}"
+        cache[item["id"]] = result
+        return result
+
+    for f in files:
+        f["_path"] = _path(f)
 
 
 def collect_files_recursive(
@@ -354,7 +398,7 @@ def collect_files_recursive(
     visited: set[str] = set()
     fields = (
         "nextPageToken,files("
-        "id,name,mimeType,owners(emailAddress),"
+        "id,name,mimeType,owners(emailAddress),ownedByMe,"
         "shared,driveId,parents,trashed"
         ")"
     )
@@ -407,9 +451,14 @@ def collect_files_recursive(
                 )
                 continue
 
-            files.append(item)
+            # 내가 소유한 항목만 이전 대상에 포함
+            # (내 폴더 안에 다른 사람이 올린 파일은 이전 불가)
+            if item.get("ownedByMe"):
+                files.append(item)
+            else:
+                logger.debug(f"타인 소유 항목 제외: {item['name']}")
 
-            # 폴더면 재귀
+            # 폴더면 재귀 (타인 소유 폴더 안에도 내 파일이 있을 수 있음)
             if item["mimeType"] == "application/vnd.google-apps.folder":
                 _recurse(item["id"], item["_path"])
 
@@ -418,12 +467,12 @@ def collect_files_recursive(
         root = api_call_with_retry(
             service.files().get,
             fileId=root_folder_id,
-            fields="id,name,mimeType,owners(emailAddress),shared,driveId",
+            fields="id,name,mimeType,owners(emailAddress),ownedByMe,shared,driveId",
             supportsAllDrives=True,
             logger=logger,
         )
         root["_path"] = root.get("name", root_folder_id)
-        if not root.get("driveId"):
+        if not root.get("driveId") and root.get("ownedByMe"):
             files.append(root)
         _recurse(root_folder_id, root["_path"])
     else:
@@ -449,7 +498,7 @@ def is_already_transferred(item: dict, target_email: str) -> bool:
     """이미 대상 사용자가 소유자인지 확인합니다."""
     owners = item.get("owners", [])
     for owner in owners:
-        if owner.get("emailAddress") == target_email:
+        if (owner.get("emailAddress") or "").lower() == target_email.lower():
             return True
     return False
 
@@ -473,7 +522,7 @@ def find_existing_permission(
             logger=logger,
         )
         for p in perms.get("permissions", []):
-            if p.get("emailAddress") == target_email:
+            if (p.get("emailAddress") or "").lower() == target_email.lower():
                 return p.get("id")
     except HttpError as e:
         logger.debug(f"권한 목록 조회 실패 ({file_id}): {e}")
@@ -486,7 +535,7 @@ def transfer_ownership(
     file_name: str,
     target_email: str,
     move_to_root: bool,
-    send_notification: bool,
+    allow_pending_owner: bool,
     logger: logging.Logger,
 ) -> tuple[str, str]:
     """
@@ -501,10 +550,9 @@ def transfer_ownership(
       status: "success" | "pending" | "error"
       에러 시 예외를 발생시키지 않고 ("error", msg) 를 반환합니다.
     """
-    # 소유권 이전에서는 알림 이메일이 필수 (API 강제)
+    # 소유권 이전에서는 알림 이메일이 필수입니다 (API 강제).
     # 공식 문서: "It must not be disabled for ownership transfers."
-    send_notification = True
-
+    existing_perm_id: Optional[str] = None
     try:
         existing_perm_id = find_existing_permission(
             service, file_id, target_email, logger
@@ -546,8 +594,10 @@ def transfer_ownership(
 
     except HttpError as e:
         error_msg = str(e)
-        if e.resp and e.resp.status == 400:
+        if getattr(e.resp, "status", None) == 400 and allow_pending_owner:
             # 개인 계정 간 이전의 경우 pendingOwner 2단계 프로세스 필요
+            # (같은 Workspace 내 이전에서는 400 이 다른 원인일 수 있으므로
+            #  --allow-pending-owner 를 지정한 경우에만 시도)
             try:
                 if existing_perm_id:
                     # 대상자에게 기존 권한이 있으면 update 로 pendingOwner 설정
@@ -610,7 +660,7 @@ def run_transfer(
     recursive_only: bool,
     page_size: int,
     move_to_root: bool,
-    send_notification: bool,
+    allow_pending_owner: bool,
     api_sleep: float,
     logger: logging.Logger,
 ) -> dict:
@@ -784,7 +834,7 @@ def run_transfer(
                 file_name,
                 target_email,
                 move_to_root,
-                send_notification,
+                allow_pending_owner,
                 logger,
             )
 
@@ -850,13 +900,14 @@ def main() -> None:
   python transfer_drive_ownership.py --recursive-only --execute
         """,
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--dry-run",
         action="store_true",
         default=False,
         help="실제 이전 없이 대상 목록만 출력합니다 (기본 동작)",
     )
-    parser.add_argument(
+    mode.add_argument(
         "--execute",
         action="store_true",
         default=False,
@@ -900,10 +951,13 @@ def main() -> None:
         help="이전 후 새 소유자의 My Drive 루트로 이동 (기본값: false)",
     )
     parser.add_argument(
-        "--no-notification-email",
+        "--allow-pending-owner",
         action="store_true",
-        default=False,
-        help="알림 이메일 발송 안 함 (API 가 강제할 수 있음)",
+        default=None,
+        help=(
+            "Workspace 내 즉시 이전이 400 으로 실패하면 pendingOwner(수락 대기) "
+            "방식으로 재시도합니다. 개인 Gmail 계정 간 이전에만 필요합니다."
+        ),
     )
     parser.add_argument(
         "--verbose",
@@ -917,7 +971,7 @@ def main() -> None:
     load_dotenv()
 
     # 인증 방식
-    auth_mode = args.auth_mode or os.getenv("AUTH_MODE", "service_account")
+    auth_mode = args.auth_mode or os.getenv("AUTH_MODE", "oauth")
 
     # 이메일
     source_email = args.source_email or os.getenv("SOURCE_USER_EMAIL")
@@ -929,7 +983,11 @@ def main() -> None:
         if args.move_to_new_owners_root is not None
         else os.getenv("MOVE_TO_NEW_OWNERS_ROOT", "false").lower() == "true"
     )
-    send_notification = not args.no_notification_email
+    allow_pending_owner = (
+        args.allow_pending_owner
+        if args.allow_pending_owner is not None
+        else os.getenv("ALLOW_PENDING_OWNER", "false").lower() == "true"
+    )
     api_sleep = float(os.getenv("API_SLEEP_SECONDS", "0.1"))
     page_size = int(os.getenv("PAGE_SIZE", str(DEFAULT_PAGE_SIZE)))
 
@@ -1032,7 +1090,7 @@ def main() -> None:
         recursive_only=args.recursive_only,
         page_size=page_size,
         move_to_root=move_to_root,
-        send_notification=send_notification,
+        allow_pending_owner=allow_pending_owner,
         api_sleep=api_sleep,
         logger=logger,
     )
@@ -1047,7 +1105,8 @@ def main() -> None:
         print(f"  Dry-run 표시:  {summary['dry_run']}")
     else:
         print(f"  이전 성공:     {summary['success']}")
-        print(f"  이전 대기:     {summary['pending']} (대상자 수락 필요)")
+        if allow_pending_owner:
+            print(f"  이전 대기:     {summary['pending']} (대상자 수락 필요)")
         print(f"  스킵:          {summary['skipped']}")
         print(f"  오류:          {summary['error']}")
     print("=" * 80)

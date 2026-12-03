@@ -2,6 +2,17 @@
 
 Python용 Google Drive API v3를 활용하여 **내가 소유한** My Drive 내 모든 폴더와 파일의 소유권을 같은 `handong.edu` 도메인 내 다른 사용자에게 일괄 이전하는 스크립트입니다.
 
+## 두 가지 사용 방법
+
+| 방법 | 대상 | 안내 |
+|------|------|------|
+| **웹 버전** (`web/`) | 선생님들 — 설치 없이 브라우저에서 클릭으로 사용 | 배포 주소 접속 → 로그인 → 받을 사람 입력 → 목록 확인 → 넘기기. 배포 방법은 [web/SETUP.md](web/SETUP.md) |
+| **Python CLI** | 대량 작업·자동화가 필요한 관리자 | 아래 설명 참고 |
+
+웹 버전도 CLI와 같은 원칙으로 동작합니다: 내가 소유한 항목만 대상, 공유 드라이브 자동 제외, 실행 전 목록 확인과 이메일 재입력 확인, rate limit 자동 재시도, 결과 CSV 내려받기, 실패 항목만 다시 시도.
+
+---
+
 ## 환경 요약
 
 | 항목 | 내용 |
@@ -58,13 +69,15 @@ OAUTH_CLIENT_SECRETS_FILE=./credentials/client_secrets.json
 OAUTH_TOKEN_FILE=./credentials/token.json
 TARGET_USER_EMAIL=대상자@handong.edu
 MOVE_TO_NEW_OWNERS_ROOT=false
-SEND_NOTIFICATION_EMAIL=true
+ALLOW_PENDING_OWNER=false
 API_SLEEP_SECONDS=0.1
 MAX_RETRIES=5
 PAGE_SIZE=200
 ```
 
 > `SOURCE_USER_EMAIL`은 OAuth 모드에서는 사용하지 않습니다. 본인 계정으로 로그인하면 자동으로 본인 파일이 수집됩니다.
+>
+> `.env`, `credentials/`, `logs/`는 `.gitignore`에 등록되어 있어 커밋되지 않습니다. 특히 `token.json`에는 Drive 전체 권한 토큰이 들어 있으니 절대 공유하지 마세요.
 
 ### 3. Google Cloud Console에서 OAuth 클라이언트 발급
 
@@ -96,7 +109,9 @@ PAGE_SIZE=200
 ├── transfer_drive_ownership.py   # 메인 스크립트
 ├── requirements.txt              # Python 의존성
 ├── .env.example                  # 환경 변수 템플릿
-├── .env                          # 실제 환경 변수 (직접 생성)
+├── .env                          # 실제 환경 변수 (직접 생성, git 제외)
+├── web/                          # 웹 버전 (GitHub Pages 배포, web/SETUP.md 참고)
+├── .github/workflows/pages.yml   # 웹 버전 자동 배포
 ├── credentials/                  # 인증 파일 디렉토리
 │   ├── client_secrets.json       # OAuth 클라이언트 (직접 배치)
 │   └── token.json                # OAuth 토큰 (최초 실행 시 자동 생성)
@@ -165,10 +180,11 @@ python transfer_drive_ownership.py --help
 
 | 옵션 | 설명 | 기본값 |
 |------|------|--------|
-| `--dry-run` | 실제 이전 없이 대상 목록만 출력 | 활성 (기본 동작) |
+| `--dry-run` | 실제 이전 없이 대상 목록만 출력 (`--execute`와 함께 쓸 수 없음) | 활성 (기본 동작) |
 | `--execute` | 실제 소유권 이전 실행 | 비활성 |
-| `--root-folder-id ID` | 특정 폴더부터 재귀 탐색 시작 | 전체 소유 파일 |
-| `--recursive-only` | owner query 대신 재귀 탐색만 사용 | 비활성 |
+| `--root-folder-id ID` | 특정 폴더부터 재귀 탐색 시작 (내가 소유한 항목만 포함) | 전체 소유 파일 |
+| `--recursive-only` | owner query 대신 재귀 탐색만 사용 (내가 소유한 항목만 포함) | 비활성 |
+| `--allow-pending-owner` | 즉시 이전이 400으로 실패하면 수락 대기(pendingOwner) 방식으로 재시도. 개인 Gmail 계정 간 이전에만 필요 | .env 값 (false) |
 | `--target-email` | 대상 소유자 이메일 | .env 값 |
 | `--move-to-new-owners-root` | 새 소유자 루트로 파일 이동 | false |
 | `--verbose` | 상세 로그 출력 | false |
@@ -180,7 +196,7 @@ python transfer_drive_ownership.py --help
 실행 시 `logs/` 디렉토리에 타임스탬프가 포함된 로그 파일이 자동 생성됩니다.
 
 ### JSONL 로그 (상세)
-각 항목별로 다음 필드가 기록됩니다:
+각 항목별로 다음 필드가 기록됩니다. `timestamp`는 실행한 컴퓨터의 현지 시간대, `path`는 내가 소유한 상위 폴더 기준 경로입니다 (상위 폴더를 내가 소유하지 않으면 `…/`로 표시).
 ```json
 {
   "timestamp": "2025-08-13T11:05:00+09:00",
@@ -205,6 +221,7 @@ python transfer_drive_ownership.py --help
 |--------|------|
 | `success` | 소유권 이전 완료 |
 | `skipped` | 이미 대상자가 소유자이거나 공유 드라이브 항목 |
+| `pending` | 수락 대기 요청 발송 (`--allow-pending-owner` 사용 시에만) |
 | `error` | 이전 실패 (error_message에 상세 내용) |
 | `dry_run` | Dry-run 모드에서 대상 표시 |
 
@@ -216,7 +233,7 @@ python transfer_drive_ownership.py --help
 2. **실행 전 확인**: `--execute` 시 사용자에게 `yes` 입력을 요구합니다
 3. **재실행 안전**: 이미 대상자가 소유한 항목은 자동 스킵되어 재실행해도 안전합니다
 4. **항목별 독립 처리**: 하나의 파일 이전이 실패해도 나머지는 계속 처리됩니다
-5. **Rate limit 대응**: API 호출 간 대기 및 exponential backoff 재시도
+5. **Rate limit 대응**: API 호출 간 대기 및 exponential backoff 재시도 (429, 5xx, 403 `rateLimitExceeded`/`userRateLimitExceeded`, 네트워크 오류)
 
 ---
 
@@ -234,7 +251,7 @@ python transfer_drive_ownership.py --help
 
 ### 400 Bad Request
 - 대상자 이메일이 같은 `handong.edu` 도메인인지 확인하세요
-- 다른 도메인으로 이전 시 개인 계정 간 2단계 프로세스로 전환됩니다
+- 같은 Workspace 내 이전에서는 400이 나도 자동으로 다른 방식을 시도하지 않고 오류로 기록합니다. 개인 Gmail 계정 간 이전이라면 `--allow-pending-owner`를 사용하세요
 
 ### 403 Forbidden
 - Google Drive API가 활성화되어 있는지 확인하세요
@@ -246,7 +263,7 @@ python transfer_drive_ownership.py --help
 ### Rate limit (429)
 - `.env`에서 `API_SLEEP_SECONDS` 값을 늘려보세요 (예: 0.5)
 - `PAGE_SIZE`를 줄여보세요 (예: 100)
-- 스크립트가 자동으로 exponential backoff로 재시도합니다
+- 스크립트가 자동으로 exponential backoff로 재시도합니다 (`MAX_RETRIES`로 횟수 조정)
 
 ---
 

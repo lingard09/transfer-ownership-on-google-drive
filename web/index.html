@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>구글 드라이브 소유권 넘기기</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
+</head>
+<body>
+  <header class="top">
+    <div class="wrap">
+      <h1>구글 드라이브 소유권 넘기기</h1>
+      <p class="lead">내 드라이브의 파일과 폴더 소유권을 같은 학교 선생님께 한 번에 넘겨 드려요.</p>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div id="config-warning" class="notice notice-error" hidden>
+      아직 Google 로그인 설정이 되어 있지 않아요. 관리자는 <code>web/config.js</code>의
+      <code>GOOGLE_CLIENT_ID</code>를 설정해 주세요.
+    </div>
+
+    <!-- 1단계 -->
+    <section class="card" id="step-login">
+      <div class="step-head"><span class="num">1</span><h2>학교 계정으로 로그인</h2></div>
+      <p class="hint">소유권을 <strong>넘겨줄</strong> 본인 계정(@<span class="domain"></span>)으로 로그인해 주세요.</p>
+      <div id="login-area">
+        <button id="btn-login" class="btn btn-primary" type="button">Google 계정으로 로그인</button>
+      </div>
+      <div id="user-area" hidden>
+        <div class="user-chip">
+          <span class="dot"></span>
+          <span><strong id="user-name"></strong> <span id="user-email" class="muted"></span></span>
+          <button id="btn-logout" class="btn-link" type="button">로그아웃</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2단계 -->
+    <section class="card" id="step-setup" aria-disabled="true">
+      <div class="step-head"><span class="num">2</span><h2>받을 사람과 범위 정하기</h2></div>
+
+      <label class="field">
+        <span class="label">받을 선생님 이메일</span>
+        <input id="target-email" type="email" placeholder="example@handong.edu" autocomplete="off" />
+        <span id="target-error" class="error" hidden></span>
+      </label>
+
+      <fieldset class="field">
+        <legend class="label">넘길 범위</legend>
+        <label class="radio"><input type="radio" name="scope" value="all" checked /> 내가 소유한 파일 전부</label>
+        <label class="radio"><input type="radio" name="scope" value="folder" /> 특정 폴더 안의 파일만</label>
+        <div id="folder-field" hidden>
+          <input id="folder-url" type="text" placeholder="폴더 주소를 붙여넣으세요 (https://drive.google.com/drive/folders/...)" />
+          <span id="folder-error" class="error" hidden></span>
+        </div>
+      </fieldset>
+
+      <button id="btn-scan" class="btn btn-primary" type="button">넘길 파일 찾아보기</button>
+      <p class="hint small">이 단계에서는 아무것도 바뀌지 않아요. 목록만 보여 드려요.</p>
+    </section>
+
+    <!-- 3단계 -->
+    <section class="card" id="step-review" hidden>
+      <div class="step-head"><span class="num">3</span><h2>목록 확인하고 넘기기</h2></div>
+      <div id="scan-status" class="status"></div>
+
+      <div id="review-body" hidden>
+        <div class="toolbar">
+          <label class="checkbox"><input type="checkbox" id="check-all" checked /> 전체 선택</label>
+          <span id="selected-count" class="muted"></span>
+          <input id="filter" type="search" placeholder="이름으로 찾기" />
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th class="c-check"></th><th>이름</th><th class="c-type">종류</th><th class="c-path">위치</th></tr></thead>
+            <tbody id="file-rows"></tbody>
+          </table>
+        </div>
+
+        <div class="notice notice-warn">
+          <strong>넘기기 전에 꼭 확인하세요</strong>
+          <ul>
+            <li>넘긴 뒤에는 <strong>받은 분만 되돌려 줄 수 있어요.</strong> 나는 ‘편집자’ 권한으로 남아요.</li>
+            <li>받는 분께 파일마다 알림 메일이 갈 수 있어요. (Google 정책)</li>
+            <li>공유 드라이브 파일과 다른 사람이 올린 파일은 자동으로 빠져요.</li>
+          </ul>
+        </div>
+
+        <button id="btn-transfer" class="btn btn-danger" type="button">선택한 파일 소유권 넘기기</button>
+      </div>
+    </section>
+
+    <!-- 4단계 -->
+    <section class="card" id="step-run" hidden>
+      <div class="step-head"><span class="num">4</span><h2>진행 상황</h2></div>
+      <div class="progress"><div id="progress-bar" class="bar"></div></div>
+      <div id="run-status" class="status"></div>
+      <div class="stats">
+        <div><span id="stat-success">0</span>성공</div>
+        <div><span id="stat-skipped">0</span>건너뜀</div>
+        <div><span id="stat-error">0</span>실패</div>
+      </div>
+      <div class="run-actions">
+        <button id="btn-stop" class="btn" type="button">멈추기</button>
+        <button id="btn-download" class="btn" type="button" hidden>결과 기록 내려받기 (CSV)</button>
+        <button id="btn-retry" class="btn btn-primary" type="button" hidden>실패한 항목 다시 시도</button>
+      </div>
+      <details id="error-details" hidden>
+        <summary>실패한 항목 보기</summary>
+        <ul id="error-list"></ul>
+      </details>
+    </section>
+  </main>
+
+  <!-- 확인 대화상자 -->
+  <dialog id="confirm-dialog">
+    <form method="dialog">
+      <h3>정말 넘길까요?</h3>
+      <p id="confirm-text"></p>
+      <label class="field">
+        <span class="label">확인을 위해 받는 분 이메일을 한 번 더 입력해 주세요</span>
+        <input id="confirm-email" type="email" autocomplete="off" />
+      </label>
+      <div class="dialog-actions">
+        <button value="cancel" class="btn" type="submit">취소</button>
+        <button id="confirm-ok" value="ok" class="btn btn-danger" type="submit" disabled>넘기기</button>
+      </div>
+    </form>
+  </dialog>
+
+  <footer class="wrap foot">
+    로그인 정보와 파일 목록은 이 브라우저 안에서만 쓰이고 어떤 서버에도 저장되지 않아요.
+  </footer>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer onload="window.onGisLoaded && window.onGisLoaded()"></script>
+</body>
+</html>
