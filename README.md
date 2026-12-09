@@ -267,6 +267,24 @@ python transfer_drive_ownership.py --help
 
 ---
 
+## 웹 버전 테스트
+
+`tests/web/`에 웹앱 브라우저 테스트가 있습니다. Google 로그인과 Drive API를 가짜로 대체하므로 실제 계정이나 네트워크 없이 실행됩니다. (`web/` 폴더는 통째로 배포되므로 테스트는 그 밖에 둡니다.)
+
+```bash
+cd tests/web
+npm install
+npm run setup   # 처음 한 번: Playwright용 Chromium 설치
+npm test
+```
+
+| 파일 | 확인하는 것 |
+|------|-------------|
+| `token-refresh.test.js` | 장시간 작업 중 로그인 만료 시 멈춤 → '로그인 연장하고 계속하기'로 이어서 진행, 그만두기, 시작 시 미리 갱신 |
+| `rerun.test.js` | 실행 후 넘긴 항목은 목록에서 빠지고 남은 항목으로 다시 넘기기, 실행 중 버튼 잠금, 멈춤 상태 표시 |
+
+---
+
 ## 참고 문서
 
 - [Transfer file ownership | Google Drive API](https://developers.google.com/workspace/drive/api/guides/transfer-file)
