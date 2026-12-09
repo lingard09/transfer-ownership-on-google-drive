@@ -6,7 +6,7 @@
   "use strict";
 
   const CFG = Object.assign(
-    { GOOGLE_CLIENT_ID: "", ALLOWED_DOMAIN: "handong.edu", API_SLEEP_MS: 100, MAX_RETRIES: 5 },
+    { GOOGLE_CLIENT_ID: "", ALLOWED_DOMAIN: "handong.edu", API_SLEEP_MS: 100, MAX_RETRIES: 5, SIGNUP_NOTICE: "" },
     window.APP_CONFIG || {}
   );
   const DRIVE = "https://www.googleapis.com/drive/v3";
@@ -57,7 +57,7 @@
       state.tokenClient.callback = (resp) => {
         if (resp.error) return reject(new Error(resp.error_description || resp.error));
         if (!google.accounts.oauth2.hasGrantedAllScopes(resp, SCOPE)) {
-          return reject(new Error("드라이브 권한을 허용해야 사용할 수 있어요."));
+          return reject(new Error("드라이브 권한을 허용해야 사용할 수 있어요. 다시 로그인해서 ‘Google Drive 파일 보기, 수정, 생성, 삭제’ 항목에 체크해 주세요."));
         }
         state.token = resp.access_token;
         state.tokenExpiresAt = Date.now() + (Number(resp.expires_in) || 3600) * 1000;
@@ -66,7 +66,7 @@
       state.tokenClient.error_callback = (err) => {
         const type = err && err.type;
         reject(new Error(
-          type === "popup_closed" ? "로그인 창이 닫혔어요." :
+          type === "popup_closed" ? "로그인 창이 닫혔어요." + (CFG.SIGNUP_NOTICE ? " ‘액세스 차단됨(403)’이 보였다면 아직 사용 신청이 안 된 계정이에요." : "") :
           type === "popup_failed_to_open" ? "로그인 창이 차단됐어요. 주소창의 팝업 차단을 풀어 주세요." :
           "로그인에 실패했어요."
         ));
@@ -655,6 +655,10 @@
     $("btn-login").disabled = true;
     setEnabled("step-setup", false);
     if (clientIdMissing()) $("config-warning").hidden = false;
+    if (CFG.SIGNUP_NOTICE) {
+      $("signup-notice").textContent = CFG.SIGNUP_NOTICE;
+      $("signup-notice").hidden = false;
+    }
     if (window.google && window.google.accounts) window.onGisLoaded();
 
     $("btn-login").addEventListener("click", onLogin);

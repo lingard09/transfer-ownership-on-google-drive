@@ -6,7 +6,7 @@ Python용 Google Drive API v3를 활용하여 **내가 소유한** My Drive 내 
 
 | 방법 | 대상 | 안내 |
 |------|------|------|
-| **웹 버전** (`web/`) | 선생님들 — 설치 없이 브라우저에서 클릭으로 사용 | 배포 주소 접속 → 로그인 → 받을 사람 입력 → 목록 확인 → 넘기기. 배포 방법은 [docs/DEPLOY.md](docs/DEPLOY.md), 부서 인수인계는 [docs/HANDOVER.md](docs/HANDOVER.md) |
+| **웹 버전** (`web/`) | 선생님들 — 설치 없이 브라우저에서 클릭으로 사용 | 배포 주소 접속 → 로그인 → 받을 사람 입력 → 목록 확인 → 넘기기. 배포 방법은 [docs/DEPLOY.md](docs/DEPLOY.md), 부서 인수인계는 [docs/HANDOVER.md](docs/HANDOVER.md), 근로학생 업무 절차는 [docs/WORKSTUDY-GUIDE.md](docs/WORKSTUDY-GUIDE.md) |
 | **Python CLI** | 대량 작업·자동화가 필요한 관리자 | 아래 설명 참고 |
 
 웹 버전도 CLI와 같은 원칙으로 동작합니다: 내가 소유한 항목만 대상, 공유 드라이브 자동 제외, 실행 전 목록 확인과 이메일 재입력 확인, rate limit 자동 재시도, 결과 CSV 내려받기, 실패 항목만 다시 시도.
@@ -113,7 +113,7 @@ PAGE_SIZE=200
 ├── web/                          # 웹 버전 (이 폴더만 Vercel 로 배포)
 ├── vercel.json                   # Vercel 배포 설정
 ├── scripts/vercel-build.sh       # 배포 시 GOOGLE_CLIENT_ID 주입
-├── docs/                         # 배포 가이드(DEPLOY.md), 인수인계(HANDOVER.md), 선생님께 보낼 설정 요청(GCP-SETUP-REQUEST.md)
+├── docs/                         # 배포 가이드(DEPLOY.md), 인수인계(HANDOVER.md), 근로학생 업무 절차(WORKSTUDY-GUIDE.md)
 ├── tests/web/                    # 웹 버전 브라우저 테스트
 ├── credentials/                  # 인증 파일 디렉토리
 │   ├── client_secrets.json       # OAuth 클라이언트 (직접 배치)
