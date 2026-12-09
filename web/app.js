@@ -507,7 +507,26 @@
     $("selected-count").textContent = `${n.toLocaleString()} / ${state.items.length.toLocaleString()}개 선택`;
     $("check-all").checked = n === state.items.length;
     $("check-all").indeterminate = n > 0 && n < state.items.length;
-    $("btn-transfer").disabled = n === 0;
+    $("btn-transfer").disabled = n === 0 || state.running;
+  }
+
+  // 실행이 끝나면 넘긴(성공·건너뜀) 항목은 목록에서 빼고, 남은 항목으로 다시 넘길 수 있게 합니다.
+  function pruneTransferred() {
+    const doneIds = new Set(state.results.filter((r) => r.status !== "error").map((r) => r.file_id));
+    state.items = state.items.filter((f) => !doneIds.has(f.id));
+    state.selected = new Set([...state.selected].filter((id) => !doneIds.has(id)));
+    const left = state.items.length;
+    $("scan-status").className = "status";
+    if (left) {
+      $("scan-status").textContent =
+        `아직 넘기지 않은 항목 ${left.toLocaleString()}개가 남아 있어요. 골라서 다시 넘길 수 있어요. 받는 분: ${state.target}`;
+      $("review-body").hidden = false;
+      renderRows();
+    } else {
+      $("scan-status").textContent =
+        "목록의 항목을 모두 넘겼어요. 다른 파일을 넘기려면 ‘넘길 파일 찾아보기’를 다시 눌러 주세요.";
+      $("review-body").hidden = true;
+    }
   }
 
   function onTransferClick() {
@@ -579,9 +598,10 @@
     $("btn-logout").disabled = false;
     setEnabled("step-setup", true);
     syncScope();
+    pruneTransferred();
 
     const stopped = done < items.length;
-    $("run-status").className = counts.error ? "status status-error" : "status status-ok";
+    $("run-status").className = stopped ? "status status-warn" : counts.error ? "status status-error" : "status status-ok";
     $("run-status").textContent = stopped
       ? `멈췄어요. ${done}/${items.length}개 처리했어요.`
       : counts.error
