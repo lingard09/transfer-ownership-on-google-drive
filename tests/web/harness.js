@@ -6,7 +6,8 @@ const { chromium } = require("playwright");
 const fs = require("fs");
 const path = require("path");
 
-const WEB_DIR = path.resolve(__dirname, "../../web");
+// WEB_DIR 환경 변수로 빌드 결과물 등 다른 폴더를 시험할 수 있음
+const WEB_DIR = process.env.WEB_DIR ? path.resolve(process.env.WEB_DIR) : path.resolve(__dirname, "../../web");
 const ORIGIN = "http://app.test";
 const ME = "me@handong.edu";
 const TARGET = "you@handong.edu";
