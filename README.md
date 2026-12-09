@@ -113,7 +113,7 @@ PAGE_SIZE=200
 ├── web/                          # 웹 버전 (이 폴더만 Vercel 로 배포)
 ├── vercel.json                   # Vercel 배포 설정
 ├── scripts/vercel-build.sh       # 배포 시 GOOGLE_CLIENT_ID 주입
-├── docs/                         # 배포 가이드(DEPLOY.md), 인수인계(HANDOVER.md)
+├── docs/                         # 배포 가이드(DEPLOY.md), 인수인계(HANDOVER.md), 선생님께 보낼 설정 요청(GCP-SETUP-REQUEST.md)
 ├── tests/web/                    # 웹 버전 브라우저 테스트
 ├── credentials/                  # 인증 파일 디렉토리
 │   ├── client_secrets.json       # OAuth 클라이언트 (직접 배치)
