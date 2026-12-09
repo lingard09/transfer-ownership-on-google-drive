@@ -131,6 +131,17 @@
     </form>
   </dialog>
 
+  <!-- 장시간 작업 중 로그인 만료 시 -->
+  <div id="reauth" class="reauth" role="alertdialog" aria-labelledby="reauth-title" hidden>
+    <strong id="reauth-title">로그인 시간이 끝나서 잠시 멈췄어요</strong>
+    <p>보안을 위해 로그인은 1시간마다 연장해야 해요. 아래 버튼을 누르면 멈춘 곳부터 이어서 진행해요.</p>
+    <span id="reauth-error" class="error" hidden></span>
+    <div class="dialog-actions">
+      <button id="btn-reauth-cancel" class="btn" type="button">그만두기</button>
+      <button id="btn-reauth" class="btn btn-primary" type="button">로그인 연장하고 계속하기</button>
+    </div>
+  </div>
+
   <footer class="wrap foot">
     로그인 정보와 파일 목록은 이 브라우저 안에서만 쓰이고 어떤 서버에도 저장되지 않아요.
   </footer>

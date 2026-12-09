@@ -126,6 +126,17 @@ dialog::backdrop { background: rgba(20, 24, 34, .45); }
 dialog h3 { margin: 0 0 8px; font-size: 20px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; }
 
+.reauth {
+  position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 10;
+  width: calc(100% - 40px); max-width: 520px;
+  background: var(--card); border: 1px solid var(--warn-line); border-radius: var(--radius);
+  box-shadow: 0 10px 30px rgba(20, 24, 34, .18);
+  padding: 18px 20px;
+}
+.reauth[hidden] { display: none; }
+.reauth p { margin: 6px 0 12px; color: var(--muted); font-size: 15px; }
+.reauth .error { margin: 0 0 12px; }
+
 .foot { color: var(--muted); font-size: 13px; padding: 10px 20px 40px; text-align: center; }
 code { background: #f0f2f6; padding: 1px 6px; border-radius: 5px; font-size: .9em; }
 

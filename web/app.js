@@ -30,6 +30,7 @@
     results: [],
     stopRequested: false,
     running: false,
+    reauth: null, // 재로그인 버튼 클릭 대기 { promise, resolve, reject }
   };
 
   // ------------------------------------------------------------------
@@ -62,8 +63,14 @@
         state.tokenExpiresAt = Date.now() + (Number(resp.expires_in) || 3600) * 1000;
         resolve(state.token);
       };
-      state.tokenClient.error_callback = (err) =>
-        reject(new Error(err && err.type === "popup_closed" ? "로그인 창이 닫혔어요." : "로그인에 실패했어요."));
+      state.tokenClient.error_callback = (err) => {
+        const type = err && err.type;
+        reject(new Error(
+          type === "popup_closed" ? "로그인 창이 닫혔어요." :
+          type === "popup_failed_to_open" ? "로그인 창이 차단됐어요. 주소창의 팝업 차단을 풀어 주세요." :
+          "로그인에 실패했어요."
+        ));
+      };
       state.tokenClient.requestAccessToken({ prompt, login_hint: state.user ? state.user.emailAddress : undefined });
     }).finally(() => {
       state.pendingToken = null;
@@ -71,10 +78,75 @@
     return state.pendingToken;
   }
 
+  // 사용자가 '멈추기'/'그만두기'를 눌러 재로그인 대기를 취소했을 때
+  class StopError extends Error {}
+
+  const tokenRemaining = () => (state.token ? state.tokenExpiresAt - Date.now() : 0);
+  const tokenFresh = () => tokenRemaining() > 120000; // 만료 2분 전부터는 갱신 대상
+
+  // 팝업은 사용자가 방금 클릭한 직후에만 열 수 있어요 (그 밖에는 브라우저가 차단).
+  const hasUserActivation = () =>
+    !!(navigator.userActivation && navigator.userActivation.isActive);
+
   async function ensureToken() {
-    // 만료 2분 전이면 미리 갱신 (장시간 작업 대비)
-    if (state.token && Date.now() < state.tokenExpiresAt - 120000) return state.token;
-    return requestToken("");
+    if (tokenFresh()) return state.token;
+    if (state.pendingToken) {
+      try { return await state.pendingToken; } catch (_) { /* 아래에서 버튼으로 재시도 */ }
+    } else if (hasUserActivation()) {
+      try { return await requestToken(""); } catch (_) { /* 팝업 차단 등 → 버튼으로 */ }
+    }
+    if (tokenFresh()) return state.token;
+    // 장시간 작업 중 만료: 자동 팝업은 차단되므로 작업을 멈추고 버튼 클릭을 기다립니다.
+    return waitForReauth();
+  }
+
+  // 클릭 직후(팝업 허용 시점)에 남은 시간이 짧으면 미리 새 토큰을 받아 둡니다.
+  function refreshIfShort(minMs = 30 * 60 * 1000) {
+    if (tokenRemaining() < minMs && state.tokenClient && !state.pendingToken) {
+      requestToken("").catch(() => { /* 실패해도 작업 중 버튼으로 다시 시도 */ });
+    }
+  }
+
+  const ORIGINAL_TITLE = document.title;
+
+  function waitForReauth() {
+    if (state.reauth) return state.reauth.promise;
+    const r = {};
+    r.promise = new Promise((resolve, reject) => { r.resolve = resolve; r.reject = reject; });
+    state.reauth = r;
+    showError($("reauth-error"), "");
+    $("btn-reauth").disabled = false;
+    $("btn-reauth-cancel").disabled = false;
+    $("reauth").hidden = false;
+    document.title = `⏸ 로그인 연장 필요 · ${ORIGINAL_TITLE}`;
+    if (state.running) $("run-status").textContent = "로그인 연장을 기다리는 중이에요…";
+    $("btn-reauth").focus();
+    return r.promise;
+  }
+
+  function finishReauth(fn) {
+    const r = state.reauth;
+    if (!r) return;
+    state.reauth = null;
+    $("reauth").hidden = true;
+    document.title = ORIGINAL_TITLE;
+    fn(r);
+  }
+
+  function onReauthClick() {
+    const btn = $("btn-reauth");
+    btn.disabled = true;
+    // 클릭 핸들러 안에서 바로 호출해야 팝업이 차단되지 않아요.
+    requestToken("")
+      .then((tok) => finishReauth((r) => r.resolve(tok)))
+      .catch((e) => {
+        showError($("reauth-error"), `${e.message} 다시 눌러 주세요.`);
+        btn.disabled = false;
+      });
+  }
+
+  function cancelReauth() {
+    finishReauth((r) => r.reject(new StopError("로그인 연장을 취소했어요.")));
   }
 
   // ------------------------------------------------------------------
@@ -384,7 +456,9 @@
       }
     } catch (e) {
       $("scan-status").className = "status status-error";
-      $("scan-status").textContent = "목록을 불러오지 못했어요: " + friendlyError(e);
+      $("scan-status").textContent = e instanceof StopError
+        ? "목록 찾기를 그만뒀어요. 다시 하려면 ‘넘길 파일 찾아보기’를 눌러 주세요."
+        : "목록을 불러오지 못했어요: " + friendlyError(e);
     } finally {
       setEnabled("step-setup", true);
       syncScope();
@@ -482,6 +556,7 @@
         status = await transferOne(item, state.target);
         if (status === "skipped") message = "이미 받는 분이 소유자예요";
       } catch (e) {
+        if (e instanceof StopError) break; // 처리하지 않은 항목은 기록하지 않음
         status = "error";
         message = friendlyError(e);
       }
@@ -587,17 +662,31 @@
       state.results = [];
       runTransfer(state.items.filter((f) => state.selected.has(f.id)));
     });
+    // '넘기기' 클릭 직후(팝업 허용 시점)에 토큰을 미리 갱신해 장시간 작업 중 만료를 줄입니다.
+    $("confirm-ok").addEventListener("click", () => refreshIfShort());
     $("btn-stop").addEventListener("click", () => {
       state.stopRequested = true;
       $("btn-stop").disabled = true;
       $("run-status").textContent = "지금 처리 중인 항목까지만 하고 멈출게요…";
+      cancelReauth();
+    });
+    $("btn-reauth").addEventListener("click", onReauthClick);
+    $("btn-reauth-cancel").addEventListener("click", () => {
+      if (state.running) {
+        state.stopRequested = true;
+        $("btn-stop").disabled = true;
+      }
+      cancelReauth();
     });
     $("btn-download").addEventListener("click", downloadCsv);
-    $("btn-retry").addEventListener("click", () => runTransfer(latestFailures().map((r) => r._item)));
+    $("btn-retry").addEventListener("click", () => {
+      refreshIfShort();
+      runTransfer(latestFailures().map((r) => r._item));
+    });
   }
 
   document.addEventListener("DOMContentLoaded", init);
 
   // 테스트용 노출
-  window.__app = { parseFolderId, attachPaths, state };
+  window.__app = { parseFolderId, attachPaths, state, ensureToken };
 })();
